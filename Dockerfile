@@ -11,12 +11,12 @@ COPY server server
 COPY web web
 RUN npm run build
 
-# Runtime stage: slim image with the Codex CLI and built assets.
+# Runtime stage: slim image with opencode and the built assets.
 FROM node:22-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production
 
-RUN npm install -g @openai/codex@0.172.0
+RUN npm install -g opencode-ai@1.19.6
 
 COPY --from=build /app/node_modules node_modules
 COPY --from=build /app/server/dist server/dist

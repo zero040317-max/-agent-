@@ -1,7 +1,7 @@
 export interface Session {
   id: string;
   title: string;
-  codex_session_id: string | null;
+  agent_session_id: string | null;
   status: 'idle' | 'running';
   created_at: string;
   updated_at: string;

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 export interface SessionRow {
   id: string;
   title: string;
-  codex_session_id: string | null;
+  agent_session_id: string | null;
   status: 'idle' | 'running';
   created_at: string;
   updated_at: string;
@@ -100,7 +100,7 @@ export class Store {
     const session: SessionRow = {
       id: randomUUID(),
       title,
-      codex_session_id: null,
+      agent_session_id: null,
       status: 'idle',
       created_at: now,
       updated_at: now
@@ -129,10 +129,10 @@ export class Store {
     this.save();
   }
 
-  setCodexSessionId(id: string, codexSessionId: string): void {
+  setAgentSessionId(id: string, agentSessionId: string): void {
     const session = this.getSession(id);
     if (!session) return;
-    session.codex_session_id = codexSessionId;
+    session.agent_session_id = agentSessionId;
     this.save();
   }
 

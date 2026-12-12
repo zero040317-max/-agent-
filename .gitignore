@@ -6,4 +6,5 @@ data/
 *.tsbuildinfo
 .DS_Store
 .vite/
+opencode.json
 

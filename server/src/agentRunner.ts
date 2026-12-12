@@ -6,55 +6,15 @@ import { randomUUID } from 'node:crypto';
 import { AppConfig } from './config';
 import { RunRow, SessionRow, Store } from './store';
 
-function extractText(event: unknown): string | null {
-  if (typeof event === 'string' && event.trim()) return event;
-  if (!event || typeof event !== 'object') return null;
-  const e = event as Record<string, any>;
-
-  const scalars = [
-    e.text,
-    e.message,
-    e.content,
-    e.delta,
-    e.item?.text,
-    e.item?.message,
-    e.item?.content,
-    e.payload?.text,
-    e.payload?.content,
-    e.response?.output_text
-  ];
-  for (const value of scalars) {
-    if (typeof value === 'string' && value.trim()) return value;
-    if (Array.isArray(value)) {
-      const joined = value
-        .map((part) =>
-          typeof part === 'string'
-            ? part
-            : part?.text || part?.content || part?.output_text || ''
-        )
-        .filter(Boolean)
-        .join('');
-      if (joined.trim()) return joined;
-    }
-  }
-  return null;
-}
-
-function describeActivity(event: unknown): string | null {
-  if (!event || typeof event !== 'object') return null;
-  const e = event as Record<string, any>;
-  const type = String(e.type || '');
-  const tool = e.tool_use || e.tool_call || e.tool || e.item?.tool_use;
-  if (type.includes('tool') || tool) {
-    const name =
-      tool?.name || e.tool_name || e.name || e.item?.name || type.replace('tool.', '') || 'tool';
+function describeActivity(event: Record<string, any>): string | null {
+  const type = String(event.type || '');
+  if (type === 'step_start') return '开始执行';
+  if (type === 'step_finish') return '执行完成';
+  if (type === 'tool' || type.includes('tool')) {
+    const name = event.tool?.name || event.name || type;
     return `工具调用：${name}`;
   }
-  if (type === 'turn.started') return '开始新一轮任务';
-  if (type === 'turn.completed') return '本轮任务完成';
-  if (type === 'item.started' && e.item?.type) return `开始：${e.item.type}`;
-  if (type === 'item.completed' && e.item?.type) return `完成：${e.item.type}`;
-  if (type === 'session.started') return '会话已启动';
+  if (type === 'error') return `错误：${event.error?.message || '未知错误'}`;
   return null;
 }
 
@@ -94,27 +54,27 @@ export class AgentRunner extends EventEmitter {
 
     const workspaceDir = this.workspaceDir(session.id);
     fs.mkdirSync(workspaceDir, { recursive: true });
-    const assistantMessage = this.store.addMessage(session.id, 'assistant', '');
-    this.lastTextMessage.set(session.id, assistantMessage.id);
+    this.store.addMessage(session.id, 'assistant', '');
+    const assistantMessageId = this.store.listMessages(session.id).slice(-1)[0]?.id;
+    if (assistantMessageId) this.lastTextMessage.set(session.id, assistantMessageId);
 
     const args = this.buildArgs(session, prompt);
     const env = {
       ...process.env,
-      CODEX_HOME: this.config.codexHome,
+      OPENCODE_CONFIG: this.config.opencodeConfigPath,
       AGENT_API_KEY: this.config.agentApiKey,
       NO_COLOR: '1',
-      TERM: 'dumb',
-      PAGER: 'cat',
-      GIT_PAGER: 'cat'
+      TERM: 'dumb'
     };
 
-    const proc = spawn('codex', args, {
+    const proc = spawn(this.config.opencodeBin, args, {
       cwd: workspaceDir,
       env,
       windowsHide: true
     });
     this.procs.set(session.id, proc);
     this.runBySession.set(session.id, runId);
+    proc.stdin.end();
 
     let stdoutBuffer = '';
     proc.stdout.setEncoding('utf8');
@@ -144,8 +104,7 @@ export class AgentRunner extends EventEmitter {
           : code === 0
             ? 'completed'
             : 'failed';
-      const error = stderrBuffer.trim() || null;
-      this.finish(session.id, runId, status, error, code);
+      this.finish(session.id, runId, status, stderrBuffer.trim() || null, code);
     });
 
     return run;
@@ -162,24 +121,21 @@ export class AgentRunner extends EventEmitter {
   }
 
   private buildArgs(session: SessionRow, prompt: string): string[] {
-    const c = this.config;
-    const common = [
-      '--json',
-      '--skip-git-repo-check',
-      '-C',
+    const args = [
+      'run',
+      '--format',
+      'json',
+      '--dir',
       this.workspaceDir(session.id),
-      '-s',
-      c.sandboxMode,
-      '--ask-for-approval',
-      c.approvalPolicy,
-      '--color',
-      'never'
+      '--model',
+      `${this.config.agentProviderId}/${this.config.agentModel}`,
+      '--auto'
     ];
-    if (c.agentModel) common.push('-m', c.agentModel);
-    if (session.codex_session_id) {
-      return ['exec', 'resume', session.codex_session_id, ...common, prompt];
+    if (session.agent_session_id) {
+      args.push('--session', session.agent_session_id);
     }
-    return ['exec', ...common, prompt];
+    args.push(prompt);
+    return args;
   }
 
   private handleLine(sessionId: string, runId: string, line: string): void {
@@ -194,20 +150,19 @@ export class AgentRunner extends EventEmitter {
       const e = parsed as Record<string, any>;
       this.store.addEvent(runId, sessionId, String(e.type || 'raw'), parsed);
 
-      const codexSessionId =
-        e.session_id || e.thread_id || e.sessionId || e.threadId;
-      if (codexSessionId) {
-        this.store.setCodexSessionId(sessionId, String(codexSessionId));
+      const agentSessionId = e.sessionID || e.session?.id;
+      if (agentSessionId) {
+        this.store.setAgentSessionId(sessionId, String(agentSessionId));
       }
 
-      const text = extractText(parsed);
-      const messageId = this.lastTextMessage.get(sessionId);
-      if (text && messageId) {
-        this.store.appendMessage(messageId, text);
+      if (e.type === 'text' && typeof e.part?.text === 'string') {
+        const text = e.part.text;
+        const messageId = this.lastTextMessage.get(sessionId);
+        if (messageId) this.store.appendMessage(messageId, text);
         this.emit('assistant_delta', { sessionId, runId, text });
       }
 
-      const activity = describeActivity(parsed);
+      const activity = describeActivity(e);
       if (activity) {
         this.store.addEvent(runId, sessionId, 'activity', { text: activity });
         this.emit('activity', { sessionId, runId, activity });
@@ -233,23 +188,6 @@ export class AgentRunner extends EventEmitter {
       exit_code: exitCode,
       finished_at: new Date().toISOString()
     });
-
-    const messageId = this.lastTextMessage.get(sessionId);
-    if (messageId) {
-      const content = this.store.getMessage(messageId)?.content || '';
-      if (!content.trim()) {
-        const lastMessageFile = path.join(
-          this.config.sessionsDir,
-          sessionId,
-          'last-message.txt'
-        );
-        if (fs.existsSync(lastMessageFile)) {
-          const fallback = fs.readFileSync(lastMessageFile, 'utf8').trim();
-          if (fallback) this.store.updateMessageContent(messageId, fallback);
-        }
-      }
-    }
-
     this.store.setSessionStatus(sessionId, 'idle');
     this.store.touchSession(sessionId);
     this.procs.delete(sessionId);
@@ -259,4 +197,3 @@ export class AgentRunner extends EventEmitter {
     this.emit('run_finished', { sessionId, runId, status, error, exitCode });
   }
 }
-
