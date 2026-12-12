@@ -1,0 +1,21 @@
+services:
+  workbench:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      AGENT_BASE_URL: ${AGENT_BASE_URL}
+      AGENT_API_KEY: ${AGENT_API_KEY}
+      AGENT_MODEL: ${AGENT_MODEL}
+      AGENT_WIRE_API: ${AGENT_WIRE_API:-responses}
+      AGENT_SANDBOX_MODE: ${AGENT_SANDBOX_MODE:-danger-full-access}
+      AGENT_APPROVAL: ${AGENT_APPROVAL:-never}
+      PORT: "8080"
+      DATA_DIR: /app/data
+    volumes:
+      - workbench-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  workbench-data:
+
