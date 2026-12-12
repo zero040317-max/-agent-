@@ -1,5 +1,5 @@
 # Build stage: compile the TypeScript server and the React frontend.
-FROM node:22-bookworm AS build
+FROM node:22-alpine AS build
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -12,7 +12,7 @@ COPY web web
 RUN npm run build
 
 # Runtime stage: slim image with opencode and the built assets.
-FROM node:22-bookworm-slim
+FROM node:22-alpine
 WORKDIR /app
 ENV NODE_ENV=production
 
